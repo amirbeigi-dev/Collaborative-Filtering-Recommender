@@ -58,3 +58,7 @@ Group project for CMP2003 at Bahçeşehir University, December 2024.
 | Radin Akbari | Prediction |
 
 Since the course, the code has been split into a library and a program, predictions are kept inside the rating scale, and tests and the MovieLens comparison were added.
+
+## License
+
+The code is under the [MIT License](LICENSE). MovieLens data has its own terms.
