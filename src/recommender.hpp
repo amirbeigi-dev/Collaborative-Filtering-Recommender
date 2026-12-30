@@ -1,4 +1,4 @@
-// User-based collaborative filtering with mean-centred cosine (Pearson-style) similarity.
+// User-based collaborative filtering on what is left after user and item averages are removed.
 #pragma once
 
 #include <algorithm>
@@ -8,8 +8,8 @@
 
 struct UserData {
     std::unordered_map<int, double> ratings;   // item -> raw rating
-    std::unordered_map<int, double> adjusted;  // item -> rating minus the user's mean
-    double mean = 0.0;
+    std::unordered_map<int, double> adjusted;  // item -> rating minus its baseline
+    double offset = 0.0;  // how far this user rates above or below the average
     double norm = 0.0;  // length of the adjusted vector
 };
 
@@ -34,66 +34,87 @@ public:
         users_[user].ratings[item] = rating;
     }
 
-    // Computes means, adjusted ratings and the item -> users index. Call once after loading.
+    // Computes baselines, adjusted ratings and the item -> users index. Call once after loading.
     void fit() {
         double sum = 0.0;
         std::size_t count = 0;
-        item_to_users_.clear();
+        items_.clear();
 
-        for (auto& [id, user] : users_) {
-            double user_sum = 0.0;
+        for (const auto& [id, user] : users_) {
             for (const auto& [item, rating] : user.ratings) {
-                user_sum += rating;
+                sum += rating;
                 min_rating_ = count == 0 ? rating : std::min(min_rating_, rating);
                 max_rating_ = count == 0 ? rating : std::max(max_rating_, rating);
                 ++count;
-                item_to_users_[item].push_back(id);
+                items_[item].users.push_back(id);
             }
-            sum += user_sum;
-            user.mean = user_sum / static_cast<double>(user.ratings.size());
+        }
+        if (count == 0) return;
+        global_mean_ = sum / static_cast<double>(count);
+
+        // Damping pulls the offset of an item or user with few ratings towards zero.
+        for (auto& [item, data] : items_) {
+            double total = 0.0;
+            for (int id : data.users) total += users_.at(id).ratings.at(item) - global_mean_;
+            data.offset = total / (static_cast<double>(data.users.size()) + kDamping);
+        }
+        for (auto& [id, user] : users_) {
+            double total = 0.0;
+            for (const auto& [item, rating] : user.ratings) {
+                total += rating - global_mean_ - items_.at(item).offset;
+            }
+            user.offset = total / (static_cast<double>(user.ratings.size()) + kDamping);
 
             double squares = 0.0;
             for (const auto& [item, rating] : user.ratings) {
-                const double centred = rating - user.mean;
-                user.adjusted[item] = centred;
-                squares += centred * centred;
+                const double rest = rating - global_mean_ - user.offset - items_.at(item).offset;
+                user.adjusted[item] = rest;
+                squares += rest * rest;
             }
             user.norm = std::sqrt(squares);
         }
-        if (count > 0) global_mean_ = sum / static_cast<double>(count);
     }
 
     double predict(int user_id, int item_id) const {
-        const auto user_it = users_.find(user_id);
-        if (user_it == users_.end()) return global_mean_;
+        const auto user = users_.find(user_id);
+        const auto item = items_.find(item_id);
 
-        const UserData& user = user_it->second;
-        const double fallback = 0.7 * user.mean + 0.3 * global_mean_;
+        double prediction = global_mean_;
+        if (user != users_.end()) prediction += user->second.offset;
+        if (item != items_.end()) prediction += item->second.offset;
 
-        const auto raters = item_to_users_.find(item_id);
-        if (raters == item_to_users_.end()) return fallback;
-
-        double numerator = 0.0, denominator = 0.0;
-        for (int other_id : raters->second) {
-            if (other_id == user_id) continue;
-            const UserData& other = users_.at(other_id);
-            const double weight = similarity(user, other);
-            if (weight > kMinSimilarity) {
-                numerator += weight * other.adjusted.at(item_id);
-                denominator += weight;
+        if (user != users_.end() && item != items_.end()) {
+            double numerator = 0.0, denominator = 0.0;
+            for (int other_id : item->second.users) {
+                if (other_id == user_id) continue;
+                const UserData& other = users_.at(other_id);
+                const double weight = similarity(user->second, other);
+                if (weight > kMinSimilarity) {
+                    numerator += weight * other.adjusted.at(item_id);
+                    denominator += weight;
+                }
             }
+            // The extra term keeps one or two weak neighbours from moving the prediction far.
+            prediction += numerator / (denominator + kShrinkage);
         }
-        if (denominator == 0.0) return fallback;
-
         // Keep the prediction inside the rating scale seen in training.
-        return std::clamp(user.mean + numerator / denominator, min_rating_, max_rating_);
+        return has_ratings() ? std::clamp(prediction, min_rating_, max_rating_) : global_mean_;
     }
 
 private:
+    struct ItemData {
+        std::vector<int> users;  // who rated it
+        double offset = 0.0;
+    };
+
     static constexpr double kMinSimilarity = 0.05;
+    static constexpr double kDamping = 5.0;
+    static constexpr double kShrinkage = 0.5;
+
+    bool has_ratings() const { return !items_.empty(); }
 
     std::unordered_map<int, UserData> users_;
-    std::unordered_map<int, std::vector<int>> item_to_users_;
+    std::unordered_map<int, ItemData> items_;
     double global_mean_ = 3.0;
     double min_rating_ = 0.0;
     double max_rating_ = 0.0;

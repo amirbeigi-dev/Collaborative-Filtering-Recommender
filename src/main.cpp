@@ -34,6 +34,6 @@ int main() {
     }
 
     model.fit();
-    std::cout << std::fixed << std::setprecision(1);
+    std::cout << std::fixed << std::setprecision(3);
     for (const auto& [user, item] : queries) std::cout << model.predict(user, item) << '\n';
 }
